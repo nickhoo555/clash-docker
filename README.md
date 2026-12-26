@@ -10,7 +10,7 @@ It does not use host networking.
 - `docker-compose.yml`: mihomo, zashboard, and traffic collector services
 - `.env`: local runtime variables
 - `config/mihomo/configs/local/`: named local configs
-- `config/mihomo/configs/remote/`: named remote-subscription URL descriptors
+- `config/mihomo/configs/remote/`: subscription URLs and optional per-name overrides
 - `config/mihomo/configs/cache/`: automatically managed remote config caches
 - `config/mihomo/start-mihomo.sh`: resolves the selection, loads its type, and manages updates
 - `config/zashboard/Caddyfile`: static zashboard site config
@@ -49,6 +49,8 @@ Change the only line in `home.url` to a URL that directly returns a complete Mih
 MIHOMO_CONFIG=remote:home
 MIHOMO_CONFIG_UPDATE_INTERVAL=3600
 ```
+
+If the subscription omits the container port or dashboard CORS settings, add a [local override](#local-overrides-for-remote-configs) before starting.
 
 Finally, start the stack:
 
@@ -247,14 +249,30 @@ docker compose up -d --force-recreate mihomo
 
 How it works:
 
-1. On startup, the complete config is downloaded and checked with `/mihomo -t`.
+1. On startup, download the config, apply any matching local override, then validate the result with `/mihomo -t`.
 2. A valid config is cached at `config/mihomo/configs/cache/home.yaml`; the cache directory is ignored by Git.
 3. It is downloaded again every `MIHOMO_CONFIG_UPDATE_INTERVAL` seconds. Changed, valid content triggers a Mihomo hot reload.
 4. Download failures or invalid updates leave the current config and cache untouched.
 5. Set the interval to `0` to update only when the container starts.
 6. Only the active remote config is refreshed periodically.
 
-The online config must use the container port `mixed-port: 7890` and keep `external-controller-cors` for zashboard. `external-controller` is overridden at startup to `0.0.0.0:9090`.
+### Local overrides for remote configs
+
+Keep the container listener and zashboard CORS settings local while the subscription supplies nodes, groups, DNS and rules. For `remote:home`, place `home.override.yaml` beside `home.url`:
+
+```bash
+cp config/mihomo/configs/remote/example.override.yaml.example \
+  config/mihomo/configs/remote/home.override.yaml
+```
+
+Set `external-controller-cors.allow-origins` to the actual dashboard origin (scheme, host and port). Keep `mixed-port: 7890` inside Docker; change the host port with `MIXED_PORT` in `.env`.
+
+- **Precedence:** controller and secret CLI flags → local override → subscription. Mihomo's YAML merge replaces whole top-level keys, not individual nested values. For example, specifying `dns` replaces all upstream DNS settings.
+- **Input:** use a single YAML mapping per file. With an override, the subscription must contain unindented, unquoted `rules:` and either `proxies:` or `proxy-providers:` keys. A node list alone is not a complete config.
+- **Refresh:** each successful download re-reads the override. Only changed, validated output replaces the cache and triggers a reload. If either layer is invalid, the previous cache for that name stays in use. Without one, startup fails.
+- **Remove:** delete the override and wait for the next successful refresh, or run `docker compose restart mihomo`. Without an override the downloaded file is used as-is. Real `*.override.yaml` files are ignored by Git.
+
+Run `sh tests/remote-overrides.sh` to exercise startup, rollback and live reload in a network-isolated Docker container.
 
 ## Optional: enable TUN later
 

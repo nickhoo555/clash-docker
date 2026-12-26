@@ -1,0 +1,12 @@
+# Copy to <name>.override.yaml next to <name>.url.
+# Replace this origin with the URL used to open your dashboard.
+mixed-port: 7890
+allow-lan: true
+bind-address: "*"
+external-controller-cors:
+  allow-origins:
+    - "http://127.0.0.1:8080"
+  allow-private-network: true
+profile:
+  store-selected: true
+  store-fake-ip: true

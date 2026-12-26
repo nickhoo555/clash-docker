@@ -117,37 +117,68 @@ resolve_config() {
   fi
 }
 
-download_remote_config() {
-  mkdir -p "$REMOTE_CACHE_DIR"
-  rm -f "$REMOTE_CONFIG_CANDIDATE"
+# Encode a single YAML document as an item in a merge sequence. Mihomo's
+# YAML decoder handles the mappings; never interpolate their values in shell.
+write_yaml_layer() {
+  printf '  -\n' &&
+    sed -e '1{/^---[[:space:]]*$/d;}' -e '${/^\.\.\.[[:space:]]*$/d;}' \
+        -e 's/^/    /' "$1" &&
+    printf '\n'
+}
+
+apply_remote_override() {
+  override=$REMOTE_CONFIG_DIR/$CONFIG_NAME.override.yaml
+  [ -e "$override" ] || return 0
+
+  # A node-only feed can pass mihomo -t but drop all routing rules.
+  if [ ! -s "$override" ] ||
+     ! grep -Eq '^rules[[:space:]]*:' "$REMOTE_CONFIG_CANDIDATE" ||
+     ! grep -Eq '^(proxies|proxy-providers)[[:space:]]*:' "$REMOTE_CONFIG_CANDIDATE"; then
+    echo "empty override or incomplete subscription: $CONFIG_SELECTOR" >&2
+    return 1
+  fi
+
+  # Earlier maps take precedence at the top level. This is not a deep merge.
+  {
+    printf '<<:\n' &&
+      write_yaml_layer "$override" &&
+      write_yaml_layer "$REMOTE_CONFIG_CANDIDATE"
+  } >"$REMOTE_CONFIG_CANDIDATE.merged" &&
+    mv "$REMOTE_CONFIG_CANDIDATE.merged" "$REMOTE_CONFIG_CANDIDATE"
+}
+
+download_remote_config() (
+  umask 077
+  mkdir -p "$REMOTE_CACHE_DIR" || return 1
+  trap 'rm -f "$REMOTE_CONFIG_CANDIDATE" "$REMOTE_CONFIG_CANDIDATE.merged"' EXIT
 
   if ! wget -q -T 30 -O "$REMOTE_CONFIG_CANDIDATE" "$REMOTE_URL"; then
     echo "failed to download remote config: $CONFIG_SELECTOR" >&2
-    rm -f "$REMOTE_CONFIG_CANDIDATE"
     return 1
   fi
 
   if [ ! -s "$REMOTE_CONFIG_CANDIDATE" ]; then
     echo "downloaded remote config is empty: $CONFIG_SELECTOR" >&2
-    rm -f "$REMOTE_CONFIG_CANDIDATE"
+    return 1
+  fi
+
+  if ! apply_remote_override; then
+    echo "failed to apply remote config override: $CONFIG_SELECTOR" >&2
     return 1
   fi
 
   if ! /mihomo -t -d /config -f "$REMOTE_CONFIG_CANDIDATE" >"$VALIDATION_LOG" 2>&1; then
     echo "downloaded remote config is invalid: $CONFIG_SELECTOR" >&2
-    cat "$VALIDATION_LOG" >&2
-    rm -f "$REMOTE_CONFIG_CANDIDATE"
+    echo "see $VALIDATION_LOG in the container for details" >&2
     return 1
   fi
 
   if [ -f "$REMOTE_CONFIG" ] && cmp -s "$REMOTE_CONFIG_CANDIDATE" "$REMOTE_CONFIG"; then
-    rm -f "$REMOTE_CONFIG_CANDIDATE"
     return 2
   fi
 
-  mv "$REMOTE_CONFIG_CANDIDATE" "$REMOTE_CONFIG"
-  return 0
-}
+  mv "$REMOTE_CONFIG_CANDIDATE" "$REMOTE_CONFIG" || return 1
+)
 
 refresh_loop() {
   while sleep "$UPDATE_INTERVAL"; do

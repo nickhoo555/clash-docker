@@ -10,7 +10,7 @@
 - `docker-compose.yml`：mihomo、zashboard 和流量采集服务定义
 - `.env`：本地运行时环境变量
 - `config/mihomo/configs/local/`：按名称存放本地 Config
-- `config/mihomo/configs/remote/`：按名称存放远程订阅 URL 描述文件
+- `config/mihomo/configs/remote/`：按名称存放远程订阅地址和可选的本地覆写
 - `config/mihomo/configs/cache/`：自动维护的远程 Config 缓存
 - `config/mihomo/start-mihomo.sh`：解析选择、加载对应类型并管理更新
 - `config/zashboard/Caddyfile`：zashboard 静态站点配置
@@ -49,6 +49,8 @@ cp config/mihomo/configs/remote/example.url.example \
 MIHOMO_CONFIG=remote:home
 MIHOMO_CONFIG_UPDATE_INTERVAL=3600
 ```
+
+如果订阅缺少容器端口或面板跨域设置，启动前可以添加[远程订阅的本地覆写](#远程订阅的本地覆写)。
 
 最后启动：
 
@@ -247,14 +249,30 @@ docker compose up -d --force-recreate mihomo
 
 工作方式：
 
-1. 启动时下载完整配置并执行 `/mihomo -t` 校验。
+1. 启动时下载完整配置，应用同名本地覆写（如有），再用 `/mihomo -t` 校验最终配置。
 2. 有效配置缓存到 `config/mihomo/configs/cache/home.yaml`，缓存目录已被 Git 忽略。
 3. 按 `MIHOMO_CONFIG_UPDATE_INTERVAL` 秒重新下载；内容有变化且校验通过时自动热重载 Mihomo。
 4. 下载失败或新配置无效时保留当前配置，不会用坏配置覆盖缓存。
 5. 把更新间隔设为 `0` 可以只在容器启动时更新。
 6. 只有当前激活的远程 Config 会被定时更新。
 
-在线配置必须使用容器内 `mixed-port: 7890`，并保留 zashboard 所需的 `external-controller-cors`。`external-controller` 会被启动参数统一覆盖为 `0.0.0.0:9090`。
+### 远程订阅的本地覆写
+
+把容器监听端口和 zashboard 跨域设置保留在本地，让订阅维护节点、策略组、DNS 和规则。以 `remote:home` 为例，在 `home.url` 旁创建 `home.override.yaml`：
+
+```bash
+cp config/mihomo/configs/remote/example.override.yaml.example \
+  config/mihomo/configs/remote/home.override.yaml
+```
+
+将 `external-controller-cors.allow-origins` 改为实际打开面板的来源（协议、主机和端口）。容器内保持 `mixed-port: 7890`，宿主机端口通过 `.env` 的 `MIXED_PORT` 调整。
+
+- **优先级**：控制口和密钥的命令行参数 → 本地覆写 → 远程订阅。Mihomo 的 YAML 合并按顶层键整体替换，不递归合并。例如，覆写 `dns` 会替换订阅的整个 DNS 配置。
+- **输入格式**：每个文件只放一份 YAML 映射。启用覆写时，订阅顶层必须包含 `rules:` 和 `proxies:` 或 `proxy-providers:`，这些键须顶格书写且不加引号。单独的节点列表不能作为完整配置。
+- **更新**：每次下载成功后重新读取覆写。只有最终内容变化且校验通过，才替换缓存并热重载。任一层无效时沿用同名的上一份有效缓存；没有缓存则启动失败。
+- **移除**：删除覆写文件，等待下次成功刷新，或执行 `docker compose restart mihomo`。没有覆写时直接使用订阅原文。Git 默认忽略实际使用的 `*.override.yaml` 文件。
+
+运行 `sh tests/remote-overrides.sh`，可在断网的 Docker 容器中验证启动、回退和热重载。
 
 ## 后续可选：开启 TUN
 
